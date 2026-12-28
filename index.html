@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Pupitre Plume</title>
+  <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
+  <link rel="alternate icon" type="image/x-icon" href="./favicon.ico" />
+  <style>
+    html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #17191c; color: #f2f2f2; }
+    canvas { width: 100%; height: 100%; display: block; }
+  </style>
+</head>
+<body>
+  <canvas id="plume-canvas"></canvas>
+  <input id="plume-file-input" type="file" accept=".gp,.gpx,.gp5,.gp4,.gp3,.mxl,.musicxml,.xml" style="display:none" />
+  <input id="plume-bank-input" type="file" accept=".sf2,.zip" style="display:none" />
+  <noscript><p>JavaScript est nécessaire pour utiliser Pupitre Plume.</p></noscript>
+  <script src="./pkg/loading.a7e1e8366343.js"></script>
+  <script src="./pkg/downloads.c69fa8164177.js"></script>
+  <script src="./pkg/screen.9b0e30872f7f.js"></script>
+  <script src="./pkg/recent.488aaa5ce520.js"></script>
+  <script type="module">
+    import init, { WebHandle } from "./pkg/pupitre_plume_web.2b6ce59d8ef0.js";
+    const wasm = new URL("./pkg/pupitre_plume_web_bg.59a04d961454.wasm", import.meta.url);
+    const handle = await loadApplication(init, wasm, async () => {
+      const handle = new WebHandle();
+      await handle.start(document.getElementById("plume-canvas"));
+      return handle;
+    });
+    const input = document.getElementById("plume-file-input");
+
+    const recent = recentFiles("plume", handle);
+    input.addEventListener("change", async () => {
+      const file = input.files?.[0];
+      if (!file) return;
+      // Reading takes a while when the file comes from online storage.
+      handle.file_chosen(file.name);
+      let bytes;
+      try {
+        bytes = new Uint8Array(await file.arrayBuffer());
+      } catch (error) {
+        console.warn("the file could not be read", error);
+        handle.file_unreadable();
+        alert(`${file.name} : ce fichier n'a pas pu être lu.`);
+        return;
+      } finally {
+        input.value = "";
+      }
+      await recent.keep(file.name, bytes);
+      handle.open_file(file.name, bytes);
+    });
+
+    // A touch screen: Android greys out the extensions it has no type for (.gp5, .sf2), and offers
+    // its media picker when no type is asked. Documents only, so it opens its file manager; what is
+    // chosen is checked once read.
+    if (matchMedia("(any-pointer: coarse)").matches) {
+      for (const picker of document.querySelectorAll("input[type=file]")) picker.accept = "application/*,text/*";
+    }
+
+    // The last sound bank is kept in the browser's cache storage, so a reloaded page has it.
+    const bankInput = document.getElementById("plume-bank-input");
+    // Shared with the web version of Copiste when both are served from the same address.
+    const bankCache = "pupitre-sound-bank";
+    bankInput.addEventListener("change", async () => {
+      const file = bankInput.files?.[0];
+      bankInput.value = "";
+      if (!file) return;
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      if (!handle.open_sound_bank(file.name, bytes)) {
+        alert(`${file.name} : ce fichier n'est pas une banque de sons (.sf2 ou .zip).`);
+        return;
+      }
+      await keepBank(file.name, bytes);
+    });
+    const keepBank = async (name, bytes) => {
+      try {
+        const cache = await caches.open(bankCache);
+        await cache.put("sound-bank", new Response(new Blob([bytes]), {
+          headers: { "X-Bank-Name": encodeURIComponent(name) },
+        }));
+      } catch (error) {
+        console.warn("the sound bank could not be kept", error);
+      }
+    };
+    try {
+      const kept = await (await caches.open(bankCache)).match("sound-bank");
+      if (kept) {
+        const name = decodeURIComponent(kept.headers.get("X-Bank-Name"));
+        handle.open_sound_bank(name, new Uint8Array(await kept.arrayBuffer()));
+      }
+    } catch (error) {
+      console.warn("no sound bank to restore", error);
+    }
+    // The banks of the suggested instruments, downloaded in the background and kept.
+    if (handle.take_instrument_download) {
+      followDownloads({
+        next: () => handle.take_instrument_download(),
+        wants: (id) => handle.wants_instrument_download(id),
+        progress: (id, done, total) => handle.instrument_download_progress(id, done, total),
+        finish: (id, file, bytes) => {
+            if (!handle.is_default_bank_download(id)) {
+              return handle.instrument_download_finished(id, bytes);
+            }
+            // The bank of the score sound: the player takes it, and it is kept as the one opened.
+            const inUse = bytes !== undefined && handle.open_sound_bank(file, bytes);
+            handle.default_bank_finished(id, inUse);
+            if (inUse) keepBank(file, bytes);
+            // Kept already: not twice in the cache of the instruments.
+            return false;
+          },
+        cacheName: "pupitre-instrument-banks",
+      });
+    }
+    setInterval(() => {
+      if (handle.take_open_request()) {
+        input.click();
+      }
+      if (handle.take_bank_request()) {
+        bankInput.click();
+      }
+    }, 100);
+  </script>
+</body>
+</html>
